@@ -130,6 +130,7 @@ BOT_COMMANDS = [
     BotCommand("ttr_history", "Historial global o por símbolo de TTR"),
     BotCommand("ttr_stats", "Rendimiento global y por símbolo de TTR"),
     BotCommand("live_export", "Exportar operaciones Live TIC y TTR a Excel"),
+    BotCommand("live_analysis", "Análisis de rentabilidad neta estimada TIC/TTR"),
     BotCommand("ttr_health", "Salud y supervisión de TTR Live"),
     BotCommand("balance", "Balance de tu cuenta de futuros (/balance USDT)"),
     BotCommand("positions", "Ver posiciones abiertas (/positions BTCUSDT)"),
@@ -1334,6 +1335,71 @@ async def ttr_stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     lines.extend(['','_PnL porcentual ponderado por el porcentaje de posición cerrado. El flotante es una estimación sobre el último precio guardado; no incluye comisiones ni financiación._'])
     message='\n'.join(lines)
     for offset in range(0,len(message),3800): await update.message.reply_text(message[offset:offset+3800],parse_mode='Markdown')
+
+
+async def live_analysis_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Genera un análisis de rentabilidad neta estimada, sin alterar los motores Live.
+
+    Uso: /live_analysis [SIMBOLO] [nominal_TTR_USDT] [fee_bps] [slippage_bps] [funding_bps_8h] [capital_inicial]
+    """
+    if not _is_authorized(update):
+        await update.message.reply_text("No autorizado."); return
+    from strategies.trend_impulse_channels.live import STORE as TIC_STORE
+    from live_analysis import CostModel
+    from xlsx_export_analysis import build_analysis_workbook
+    args=list(context.args or [])
+    symbol=None
+    if args and not re.fullmatch(r"\d+(?:\.\d+)?",args[0]):
+        symbol=_normalize_symbol(args.pop(0))
+    if len(args)>5:
+        await update.message.reply_text(
+            "Uso: /live_analysis [SIMBOLO] [nominal_TTR_USDT] [fee_bps] "
+            "[slippage_bps] [funding_bps_8h] [capital_inicial]"
+        ); return
+    try:
+        defaults=[
+            float(os.environ.get("LIVE_ANALYSIS_TTR_NOTIONAL_USDT","100")),
+            float(os.environ.get("LIVE_ANALYSIS_FEE_BPS","5")),
+            float(os.environ.get("LIVE_ANALYSIS_SLIPPAGE_BPS","2")),
+            float(os.environ.get("LIVE_ANALYSIS_FUNDING_BPS_8H","1")),
+            float(os.environ.get("LIVE_ANALYSIS_STARTING_EQUITY_USDT","1000")),
+        ]
+        values=defaults[:]
+        for i,value in enumerate(args): values[i]=float(value)
+        model=CostModel(*values).validate()
+        tic_trades=await asyncio.to_thread(TIC_STORE.all_trades)
+        tic_events=await asyncio.to_thread(TIC_STORE.all_events)
+        tic_configs=await asyncio.to_thread(TIC_STORE.status)
+        ttr_trades=await asyncio.to_thread(TTR_LIVE_STORE.export_trades)
+        ttr_events=await asyncio.to_thread(TTR_LIVE_STORE.export_events)
+        ttr_configs=await asyncio.to_thread(TTR_LIVE_STORE.status)
+        if symbol:
+            tic_trades=[x for x in tic_trades if x.get("symbol")==symbol]
+            tic_events=[x for x in tic_events if x.get("symbol")==symbol]
+            tic_configs=[x for x in tic_configs if x.get("symbol")==symbol]
+            ttr_trades=[x for x in ttr_trades if x.get("symbol")==symbol]
+            ttr_events=[x for x in ttr_events if x.get("symbol")==symbol]
+            ttr_configs=[x for x in ttr_configs if x.get("symbol")==symbol]
+        if not tic_trades and not ttr_trades:
+            await update.message.reply_text("No hay operaciones Live registradas"+(f" para {symbol}" if symbol else "")+"."); return
+        workbook=await asyncio.to_thread(build_analysis_workbook,tic_trades,ttr_trades,model,
+            tic_events,ttr_events,tic_configs,ttr_configs)
+        stamp=datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
+        suffix=f"_{symbol}" if symbol else "_todos"
+        await update.message.reply_document(
+            document=workbook,
+            filename=f"analisis_rentabilidad_TIC_TTR{suffix}_{stamp}.xlsx",
+            caption=("Análisis neto estimado TIC/TTR. Supuestos: "
+                f"TTR nominal={model.ttr_notional_usdt:g} USDT; comisión={model.fee_bps_per_side:g} bps/lado; "
+                f"slippage={model.slippage_bps_per_side:g} bps/lado; funding={model.funding_bps_per_8h:g} bps/8h; "
+                f"capital inicial={model.starting_equity_usdt:g} USDT. "
+                "Consulta las hojas Supuestos y Limitaciones: no son fills conciliados del exchange.")
+        )
+    except (ValueError,TypeError) as exc:
+        await update.message.reply_text(f"Parámetros inválidos: {exc}")
+    except Exception as exc:
+        logger.exception("Error generando análisis Live TIC/TTR")
+        await update.message.reply_text(f"No se pudo generar el análisis Live: {exc}")
 
 
 async def ttr_health_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2677,6 +2743,7 @@ def main() -> None:
     application.add_handler(CommandHandler("ttr_history", ttr_history_command))
     application.add_handler(CommandHandler("ttr_stats", ttr_stats_command))
     application.add_handler(CommandHandler("live_export", live_export_command))
+    application.add_handler(CommandHandler("live_analysis", live_analysis_command))
     application.add_handler(CommandHandler("ttr_health", ttr_health_command))
     application.add_handler(CommandHandler("balance", balance))
     application.add_handler(CommandHandler("positions", positions))

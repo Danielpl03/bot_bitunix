@@ -569,3 +569,7 @@ El libro incluye:
 - `Curva por símbolo`: evolución de operaciones cerradas separada por estrategia/símbolo. TIC acumula PnL en USDT; TTR compone el PnL porcentual desde un índice 100. No se mezclan monedas ni unidades. El resumen sí incluye los cierres parciales ya realizados en operaciones que siguen abiertas.
 
 **Importante para evaluar rentabilidad:** los motores Live actuales registran PnL bruto y no descuentan comisiones, slippage ni funding. El Excel lo deja indicado; por tanto, no debe interpretarse como rentabilidad neta real hasta incorporar esos costes. Las operaciones abiertas se muestran, pero no se marcan a mercado ni se incluyen en PnL realizado. Los registros históricos empiezan cuando cada suscripción fue activada; no son un backfill completo de períodos anteriores.
+
+## Análisis neto de TIC/TTR Live
+
+Consulta `LIVE_ANALYSIS_README.md` para configurar y usar `/live_analysis`. El comando genera un informe independiente con estimación de comisiones, slippage y funding, curvas de capital por mercado, comparación TIC/TTR y advertencias de calidad de datos. No modifica los motores Live.
