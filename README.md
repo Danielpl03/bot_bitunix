@@ -430,7 +430,7 @@ El comando `/backtest_ttr` adjunta un Excel con las hojas Resumen, Operaciones, 
 
 El indicador se calcula exclusivamente con velas 15m cerradas. El monitor de precio consulta el ticker REST de Bitunix con una frecuencia configurable entre 2 y 30 segundos (por defecto 5s): `TTR_POLL_SECONDS=5` o `--poll 5` en `/ttr_live start`. La frecuencia de 2s es un sondeo REST rápido, no un flujo realmente instantáneo; para latencia inferior se recomienda integrar el WebSocket público de trades/ticker de Bitunix y conservar REST como reconciliación.
 
-Ejemplo: `/ttr_live start BTCUSDT --dir "Buy & Sell" --tp 40,30,30 --re-entry false --poll 3`. Las reentradas siguen siendo opcionales mediante `--re-entry true|false`. `/ttr_status` muestra precio consultado, PSAR/lagging PSAR, hora de vela, lado, entrada, exposición restante y PnL realizado. `GET /api/ttr/live/status` devuelve las mismas configuraciones y estado estructurado.
+Ejemplo: `/ttr_live start BTCUSDT --dir Both --tp 40,30,30 --re-entry false --poll 3`. Las reentradas siguen siendo opcionales mediante `--re-entry true|false`. `/ttr_status` muestra precio consultado, PSAR/lagging PSAR, hora de vela, lado, entrada, exposición restante y PnL realizado. `GET /api/ttr/live/status` devuelve las mismas configuraciones y estado estructurado.
 
 El sondeo REST tiene límites de latencia y rate limit; la cotización no activa stops. Las señales se calculan únicamente al cierre 15m.
 
@@ -474,7 +474,7 @@ Nota: el TP live usa la misma aproximación Python de fractales/engulfing que el
 
 - Detener solo una moneda: `/ttr_stop BTCUSDT` (también disponible como `/ttr_live stop BTCUSDT`). Se desactiva su monitor y se cierra su WebSocket; los datos históricos y posiciones registradas se conservan.
 - Cambiar parámetros sin reiniciar el estado: volver a ejecutar `/ttr_live start BTCUSDT` con las opciones que se quieran modificar, por ejemplo `/ttr_live start BTCUSDT --tp 40,30,30` o `/ttr_live start BTCUSDT --feed rest --poll 3`. Las opciones omitidas conservan su configuración anterior.
-- Dirección con espacios: `/ttr_live start BTCUSDT --dir "Buy & Sell"`.
+- Dirección con espacios: `/ttr_live start BTCUSDT --dir Both`.
 - El último TP configurado liquida todo el margen que aún quede en esa operación y la registra como `CLOSED` (`TP_EXHAUSTED`), aunque la suma de los porcentajes parciales configurados sea inferior al 100%.
 - `/ttr_restart` muestra primero una advertencia; para confirmar el borrado irreversible usa `/ttr_restart CONFIRMAR`. El reinicio elimina todas las suscripciones, estados, operaciones abiertas/cerradas, eventos e históricos y registros de salud de TTR Live. No borra datos de las demás estrategias ni ejecuta órdenes en Bitunix.
 - El comando `/ttr_health` responde en texto plano para que nombres de componentes y mensajes con caracteres especiales no provoquen errores de parseo Markdown de Telegram.
@@ -573,3 +573,15 @@ El libro incluye:
 ## Análisis neto de TIC/TTR Live
 
 Consulta `LIVE_ANALYSIS_README.md` para configurar y usar `/live_analysis`. El comando genera un informe independiente con estimación de comisiones, slippage y funding, curvas de capital por mercado, comparación TIC/TTR y advertencias de calidad de datos. No modifica los motores Live.
+
+## Backtesting multi-activo (TIC y TTR)
+
+El comando `/backtest_multi` ejecuta una de las dos estrategias sobre varios símbolos en una sola solicitud. No obliga a ejecutar TIC y TTR juntas: selecciona `tic` o `ttr`.
+
+Ejemplos:
+
+- `/backtest_multi tic BTCUSDT,ETHUSDT,SOLUSDT 1h 1000 --tp1 50 --risk-usdt 10 --fee 0.05 --sl-candles 2`
+- `/backtest_multi ttr BTCUSDT,ETHUSDT,SOLUSDT 15m 1000 --tp 25,25,25,25 --dir Both --fee 0.05 --slippage 0.02 --nominal 2`
+- `/backtest_multi tic BTCUSDT,ETHUSDT 1h 2026-01-01 2026-03-01 --risk-usdt 10`
+
+Entrega un resumen por símbolo y un Excel con resumen, operaciones, errores de descarga/procesamiento y supuestos. Los símbolos se procesan de forma independiente; el PnL consolidado es una suma de ledgers, no una simulación de margen compartido. Para TTR, `--nominal` convierte el PnL porcentual de cada operación a USDT con un nominal fijo por operación. Las fechas se interpretan en UTC. Los motores originales TIC/TTR siguen siendo la fuente de las señales y reglas de ejecución.

@@ -104,6 +104,7 @@ BOT_COMMANDS = [
     BotCommand("backtest_reversion", "Backtest reversión Bollinger + Estocástico"),
     BotCommand("backtest_rsi", "Backtest RSI por zonas extremas"),
     BotCommand("backtest_tic", "Backtest Trend Impulse Channels Breakout"),
+    BotCommand("backtest_multi", "Backtest TIC o TTR en varios símbolos"),
     BotCommand("tic_live", "Paper Live Trend Impulse Channels"),
     BotCommand("tic_stop", "Detener TIC Live sin borrar posiciones"),
     BotCommand("tic_status", "Estado y operaciones abiertas TIC"),
@@ -2717,6 +2718,7 @@ def main() -> None:
     application.add_handler(CommandHandler("backtest_reversion", backtest_reversion_command))
     application.add_handler(CommandHandler("backtest_rsi", backtest_rsi_command))
     application.add_handler(CommandHandler("backtest_tic", backtest_tic_command))
+    application.add_handler(CommandHandler("backtest_multi", backtest_multi_command))
     application.add_handler(CommandHandler("tic_live", tic_live_command))
     application.add_handler(CommandHandler("tic_status", tic_status_command))
     application.add_handler(CommandHandler("tic_stop", tic_stop_command))
@@ -2811,6 +2813,81 @@ def main() -> None:
     else:
         logger.info("Modo polling (local). Esperando mensajes...")
         application.run_polling()
+
+
+async def backtest_multi_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Backtest multi-símbolo TIC o TTR con informe Excel consolidado."""
+    from multi_backtest import run_multi_backtest, build_multi_workbook
+    raw=list(context.args)
+    usage=("Uso: /backtest_multi tic|ttr BTCUSDT,ETHUSDT,SOLUSDT 1h 1000 [opciones]\n"
+           "También admite fechas: /backtest_multi tic BTCUSDT,ETHUSDT 1h 2026-01-01 2026-03-01\n"
+           "TIC: --tp1 50 --risk-usdt 10 --fee 0 --sl-candles 2\n"
+           "TTR: --tp 25,25,25,25 --dir Both --fee 0.05 --slippage 0.02 --nominal 2\n"
+           "Las fechas son UTC. Cada símbolo se ejecuta con un ledger independiente.")
+    if len(raw)<4:
+        await update.message.reply_text(usage); return
+    strategy=raw[0].lower(); symbols=[x for x in raw[1].split(',') if x.strip()]; interval=raw[2]
+    if strategy not in ('tic','ttr'):
+        await update.message.reply_text('La estrategia debe ser tic o ttr.\n'+usage); return
+    positional=[]; opts={'--tp1':'50','--risk-usdt':'10','--fee':'0','--sl-candles':'2',
+        '--tp':'25,25,25,25','--dir':'Buy & Sell','--slippage':'0','--nominal':'2'}
+    i=3
+    try:
+        while i<len(raw):
+            if raw[i].lower() in opts:
+                if i+1>=len(raw): raise ValueError(f'Falta valor para {raw[i]}')
+                opts[raw[i].lower()]=raw[i+1]; i+=2
+            else: positional.append(raw[i]); i+=1
+        if len(positional)==1 and positional[0].isdigit():
+            period=[positional[0]]
+        elif len(positional)==2:
+            period=positional
+        else: raise ValueError('Indica N_VELAS o dos fechas YYYY-MM-DD.')
+        if interval not in VALID_INTERVALS: raise ValueError(f'Intervalo no válido: {interval}')
+        tic_params={'tp1_pct':float(opts['--tp1']),'risk_usdt':float(opts['--risk-usdt']),
+                    'fee_pct':float(opts['--fee']),'sl_candles':int(opts['--sl-candles'])}
+        tps=[float(x.strip()) for x in opts['--tp'].split(',') if x.strip()]
+        if not tps or sum(tps)>100 or any(x<=0 or x>100 for x in tps): raise ValueError('--tp debe sumar como máximo 100 y contener porcentajes positivos.')
+        direction_alias={'BuyOnly':'Buy Only','SellOnly':'Sell Only','Both':'Buy & Sell'}
+        direction=direction_alias.get(opts['--dir'],opts['--dir'])
+        if direction not in ('Buy & Sell','Buy Only','Sell Only'): raise ValueError('--dir admite BuyOnly, SellOnly o Both.')
+        ttr_params={'tp_percentages':tps,'pos_dir':direction,'fee_pct':float(opts['--fee']),'slippage_pct':float(opts['--slippage'])}
+        nominal=float(opts['--nominal'])
+        if nominal<=0: raise ValueError('--nominal debe ser mayor que cero.')
+    except Exception as exc:
+        await update.message.reply_text(f'{exc}\n{usage}'); return
+    await update.message.reply_text(f'Iniciando backtest {strategy.upper()} multi-activo: {", ".join(symbols)} · {interval}. Descargando históricos…')
+    def loader(symbol):
+        req=parse_backtest_request([symbol,interval,*period],normalize_symbol=_normalize_symbol,
+            default_interval=interval,max_candles=BACKTEST_MAX_CANDLES)
+        if req.is_date_range:
+            if strategy=='tic':
+                return load_backtest_klines(bitunix,req,max_range_candles=10000,warmup_candles=9000,followup_candles=10)
+            return load_backtest_klines(bitunix,req,max_range_candles=10000,warmup_candles=100,followup_candles=200)
+        klines=bitunix.get_kline_history(req.symbol,interval=interval,total=10000)
+        if not klines: raise ValueError('Bitunix no devolvió velas.')
+        start_idx=max(0,len(klines)-(req.candle_count or 500))
+        return klines,int(klines[start_idx]['time']),int(klines[-1]['time'])
+    try:
+        report=run_multi_backtest(strategy,symbols,interval,loader,tic_params=tic_params,
+            ttr_params=ttr_params,ttr_nominal_usdt=nominal)
+        st=report['summary']
+        pf='∞' if st['profit_factor']==float('inf') else ('N/D' if st['profit_factor'] is None else f"{st['profit_factor']:.3f}")
+        await update.message.reply_text(
+            f"Backtest {strategy.upper()} multi-activo · {interval}\n"
+            f"Símbolos OK: {st['symbols_ok']} · fallidos: {st['symbols_failed']}\n"
+            f"Operaciones: {st['total']} · cerradas: {st['closed']} · abiertas: {st['open']}\n"
+            f"Win rate: {st['win_rate_pct']:.2f}% · PF: {pf}\n"
+            f"PnL neto consolidado: {st['net_pnl_usdt']:+.4f} USDT\n"
+            f"Promedio: {st['avg_pnl_usdt']:+.4f} USDT/operación\n"
+            "El consolidado suma ledgers independientes; no representa una cuenta con margen compartido.")
+        for x in report['results']:
+            await update.message.reply_text(f"{x.symbol}: {x.total} ops · {x.win_rate_pct:.1f}% acierto · PnL {x.net_pnl_usdt:+.4f} USDT · PF {x.profit_factor if x.profit_factor is not None else 'N/D'}")
+        for e in report['errors']: await update.message.reply_text(f"⚠️ {e['symbol']}: {e['error']}")
+        wb=build_multi_workbook(report)
+        await update.message.reply_document(document=wb,filename=f"backtest_multi_{strategy}_{interval}_{datetime.now(timezone.utc):%Y%m%d_%H%M}.xlsx")
+    except Exception as exc:
+        logger.exception('Error backtest multi-activo'); await update.message.reply_text(f'Error en backtest multi-activo: {exc}')
 
 
 async def backtest_tic_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
