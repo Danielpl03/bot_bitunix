@@ -551,3 +551,21 @@ La carpeta `strategies/trend_impulse_channels/` contiene indicador Pine-portado,
 Se incorpora el motor `strategies/ivan_scherman/` con backtesting y seguimiento paper live diario. Consulta `strategies/ivan_scherman/README.md` para reglas, parámetros, comandos Telegram y endpoints API.
 
 Comandos: `/backtest_ivan BTCUSDT 1d 1000`, `/ivan_live start BTCUSDT`, `/ivan_status`, `/ivan_history BTCUSDT` y `/ivan_stats`. No se envían órdenes reales.
+
+
+## Exportación de resultados Live TIC / TTR
+
+El comando `/live_export` genera un Excel a partir de las operaciones y eventos que los supervisores TIC Live y TTR Live han guardado en la base de datos. No vuelve a ejecutar backtests ni depende de las velas históricas disponibles en el exchange.
+
+Uso:
+- `/live_export` — exporta todos los símbolos de TIC y TTR.
+- `/live_export BTCUSDT` — limita el informe a ese símbolo en ambas estrategias.
+
+El libro incluye:
+- `Resumen`: operaciones cerradas/abiertas, acierto, profit factor, PnL bruto realizado y drawdown por estrategia, símbolo y temporalidad.
+- `Operaciones`: cada operación con entrada, salida, estado, precios, PnL y datos persistidos.
+- `Eventos`: entradas, cierres, TP, SL y otros eventos registrados por cada motor.
+- `Configuración`: parámetros y última vela procesada por suscripción.
+- `Curva por símbolo`: evolución de operaciones cerradas separada por estrategia/símbolo. TIC acumula PnL en USDT; TTR compone el PnL porcentual desde un índice 100. No se mezclan monedas ni unidades. El resumen sí incluye los cierres parciales ya realizados en operaciones que siguen abiertas.
+
+**Importante para evaluar rentabilidad:** los motores Live actuales registran PnL bruto y no descuentan comisiones, slippage ni funding. El Excel lo deja indicado; por tanto, no debe interpretarse como rentabilidad neta real hasta incorporar esos costes. Las operaciones abiertas se muestran, pero no se marcan a mercado ni se incluyen en PnL realizado. Los registros históricos empiezan cuando cada suscripción fue activada; no son un backfill completo de períodos anteriores.

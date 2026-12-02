@@ -227,6 +227,14 @@ class TTRLiveStore:
         with self._db() as c:
             return [dict(x) for x in self._execute(c, 'SELECT symbol,enabled,config,state,last_bar_time,updated_at FROM ttr_live_config ORDER BY symbol').fetchall()]
 
+    def export_trades(self):
+        with self._db() as c:
+            return [dict(x) for x in self._execute(c, 'SELECT * FROM ttr_live_trades ORDER BY entry_time,id').fetchall()]
+
+    def export_events(self):
+        with self._db() as c:
+            return [dict(x) for x in self._execute(c, 'SELECT * FROM ttr_live_events ORDER BY event_time,id').fetchall()]
+
     def all_history(self, limit=100):
         with self._db() as c:
             return [dict(x) for x in self._execute(c, 'SELECT * FROM ttr_live_trades ORDER BY entry_time DESC,id DESC LIMIT ?', (limit,)).fetchall()]

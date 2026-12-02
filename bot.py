@@ -129,6 +129,7 @@ BOT_COMMANDS = [
     BotCommand("ttr_status", "Estado de operaciones TTR en seguimiento"),
     BotCommand("ttr_history", "Historial global o por símbolo de TTR"),
     BotCommand("ttr_stats", "Rendimiento global y por símbolo de TTR"),
+    BotCommand("live_export", "Exportar operaciones Live TIC y TTR a Excel"),
     BotCommand("ttr_health", "Salud y supervisión de TTR Live"),
     BotCommand("balance", "Balance de tu cuenta de futuros (/balance USDT)"),
     BotCommand("positions", "Ver posiciones abiertas (/positions BTCUSDT)"),
@@ -1383,17 +1384,13 @@ async def backtest_ivan_command(update: Update, context: ContextTypes.DEFAULT_TY
         if len(klines)<params["sma_long"]+2:raise ValueError(f"Se requieren al menos {params['sma_long']+2} velas diarias.")
         result=run_backtest([float(k["close"]) for k in klines],[float(k["high"]) for k in klines],
             [float(k["low"]) for k in klines],[float(k["open"]) for k in klines],[int(k["time"]) for k in klines],**params)
-        # En backtests por número de velas, load_backtest_klines devuelve
-        # signal_start/signal_end=None. Solo filtrar cuando se pidió un rango de fechas.
-        trades=[t for t in result["trades"] if signal_start is None or
-            (signal_start<=t["entry_time"]<=signal_end)]
+        trades=[t for t in result["trades"] if signal_start<=t["entry_time"]<=signal_end]
         closed=[t for t in trades if t.get("pnl_pct") is not None]
         wins=[t for t in closed if t["pnl_pct"]>0];losses=[t for t in closed if t["pnl_pct"]<0]
         gp=sum(t["pnl_pct"] for t in wins);gl=abs(sum(t["pnl_pct"] for t in losses))
         eq=1.0
         for t in sorted(closed,key=lambda x:x.get("exit_time") or 0):eq*=max(0,1+t["pnl_pct"]/100)
-        result_export={**result,"trades":trades,"events":[e for e in result["events"] if signal_start is None or
-            (signal_start<=e["time"]<=signal_end)],
+        result_export={**result,"trades":trades,"events":[e for e in result["events"] if signal_start<=e["time"]<=signal_end],
             "summary":{"total":len(trades),"closed":len(closed),"open":len(trades)-len(closed),"wins":len(wins),"losses":len(losses),
                 "win_rate_pct":len(wins)/len(closed)*100 if closed else 0,"net_pnl_pct_compounded":(eq-1)*100,
                 "profit_factor":gp/gl if gl else None}}
@@ -1483,6 +1480,43 @@ async def ivan_stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         f"Operaciones: {m['total']} · cerradas: {m['closed']} · abiertas: {m['open']}\n"
         f"Acierto: {m['win_rate_pct']:.2f}% · PF: {m['profit_factor'] if m['profit_factor'] is not None else 'N/D'}\n"
         f"PnL realizado: {m['realized_pnl_pct']:+.3f}% · compuesto: {m['compounded_pnl_pct']:+.3f}%")
+
+
+async def live_export_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Exporta los ledgers persistidos de TIC/TTR Live; opcionalmente filtra por símbolo."""
+    if not _is_authorized(update):
+        await update.message.reply_text("No autorizado."); return
+    from strategies.trend_impulse_channels.live import STORE as TIC_STORE
+    from xlsx_export_live import build_live_workbook
+    symbol = _normalize_symbol(context.args[0]) if context.args else None
+    try:
+        tic_trades = await asyncio.to_thread(TIC_STORE.all_trades)
+        tic_events = await asyncio.to_thread(TIC_STORE.all_events)
+        tic_configs = await asyncio.to_thread(TIC_STORE.status)
+        ttr_trades = await asyncio.to_thread(TTR_LIVE_STORE.export_trades)
+        ttr_events = await asyncio.to_thread(TTR_LIVE_STORE.export_events)
+        ttr_configs = await asyncio.to_thread(TTR_LIVE_STORE.status)
+        if symbol:
+            tic_trades = [x for x in tic_trades if x.get("symbol") == symbol]
+            tic_events = [x for x in tic_events if x.get("symbol") == symbol]
+            tic_configs = [x for x in tic_configs if x.get("symbol") == symbol]
+            ttr_trades = [x for x in ttr_trades if x.get("symbol") == symbol]
+            ttr_events = [x for x in ttr_events if x.get("symbol") == symbol]
+            ttr_configs = [x for x in ttr_configs if x.get("symbol") == symbol]
+        if not tic_trades and not ttr_trades:
+            await update.message.reply_text("No hay operaciones Live registradas" + (f" para {symbol}" if symbol else "") + ".")
+            return
+        workbook = await asyncio.to_thread(build_live_workbook, tic_trades, ttr_trades,
+            tic_events, ttr_events, tic_configs, ttr_configs)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
+        suffix = f"_{symbol}" if symbol else "_todos"
+        await update.message.reply_document(document=workbook,
+            filename=f"resultados_live_TIC_TTR{suffix}_{stamp}.xlsx",
+            caption=("Informe Live TIC + TTR: operaciones, eventos, configuración, curvas y métricas por símbolo. "
+                     "TIC en USDT y TTR en %, sin mezclar unidades. PnL bruto: aún no descuenta comisiones, slippage ni funding."))
+    except Exception as exc:
+        logger.exception("Error exportando resultados Live TIC/TTR")
+        await update.message.reply_text(f"No se pudo generar el Excel Live: {exc}")
 
 
 async def backtest_ttr_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2642,6 +2676,7 @@ def main() -> None:
     application.add_handler(CommandHandler("ttr_status", ttr_status_command))
     application.add_handler(CommandHandler("ttr_history", ttr_history_command))
     application.add_handler(CommandHandler("ttr_stats", ttr_stats_command))
+    application.add_handler(CommandHandler("live_export", live_export_command))
     application.add_handler(CommandHandler("ttr_health", ttr_health_command))
     application.add_handler(CommandHandler("balance", balance))
     application.add_handler(CommandHandler("positions", positions))
