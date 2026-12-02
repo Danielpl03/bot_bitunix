@@ -93,6 +93,8 @@ class TICLiveStore:
   if w:q+=' WHERE '+' AND '.join(w)
   q+=' ORDER BY id DESC LIMIT ?';a.append(limit)
   with self.db._db() as c:return [dict(x) for x in self.db._execute(c,q,tuple(a)).fetchall()]
+ def all_events(self):
+  with self.db._db() as c:return [dict(x) for x in self.db._execute(c,'SELECT * FROM tic_live_events ORDER BY event_time,id').fetchall()]
  def all_trades(self):
   with self.db._db() as c:return [dict(x) for x in self.db._execute(c,'SELECT * FROM tic_live_trades ORDER BY id').fetchall()]
  def event(self,sym,tf,ts,kind,side=None,price=None,payload=None):
