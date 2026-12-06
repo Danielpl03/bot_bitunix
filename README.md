@@ -585,3 +585,19 @@ Ejemplos:
 - `/backtest_multi tic BTCUSDT,ETHUSDT 1h 2026-01-01 2026-03-01 --risk-usdt 10`
 
 Entrega un resumen por símbolo y un Excel con resumen, operaciones, errores de descarga/procesamiento y supuestos. Los símbolos se procesan de forma independiente; el PnL consolidado es una suma de ledgers, no una simulación de margen compartido. Para TTR, `--nominal` convierte el PnL porcentual de cada operación a USDT con un nominal fijo por operación. Las fechas se interpretan en UTC. Los motores originales TIC/TTR siguen siendo la fuente de las señales y reglas de ejecución.
+
+
+## Diagnóstico del backtest multi-activo (actualización)
+
+El comando `/backtest_multi` ahora normaliza timestamps Unix en segundos o milisegundos
+antes de filtrar operaciones, informa cobertura del período solicitado, fechas reales
+del histórico, velas de calentamiento, operaciones detectadas antes/después del filtro,
+rupturas LONG/SHORT candidatas y un diagnóstico por símbolo. El Excel incluye la hoja
+`Diagnóstico`.
+
+Para TIC se reutiliza directamente `strategies.trend_impulse_channels.engine.run_backtest`,
+el mismo motor llamado por `/backtest_tic`; con idénticos OHLC, tiempos y parámetros,
+la lógica de generación de operaciones es la misma. La diferencia del multi-backtest
+queda limitada a la carga de datos, el filtrado del período y la agregación por símbolo.
+Los resultados sin operaciones ya no deben interpretarse sin revisar primero la hoja
+`Diagnóstico`, especialmente la cobertura de velas y el conteo de señales previas al filtro.

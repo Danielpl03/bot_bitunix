@@ -2882,7 +2882,18 @@ async def backtest_multi_command(update: Update, context: ContextTypes.DEFAULT_T
             f"Promedio: {st['avg_pnl_usdt']:+.4f} USDT/operación\n"
             "El consolidado suma ledgers independientes; no representa una cuenta con margen compartido.")
         for x in report['results']:
-            await update.message.reply_text(f"{x.symbol}: {x.total} ops · {x.win_rate_pct:.1f}% acierto · PnL {x.net_pnl_usdt:+.4f} USDT · PF {x.profit_factor if x.profit_factor is not None else 'N/D'}")
+            pf_symbol='∞' if x.profit_factor==float('inf') else (f'{x.profit_factor:.3f}' if x.profit_factor is not None else 'N/D')
+            await update.message.reply_text(
+                f"{x.symbol}: {x.total} ops · {x.win_rate_pct:.1f}% acierto · "
+                f"PnL {x.net_pnl_usdt:+.4f} USDT · PF {pf_symbol}\n"
+                f"Velas: {x.candles} · dentro del período: {x.candles_in_period}/{x.expected_period_candles} ({x.period_coverage_pct:.1f}%) · "
+                f"calentamiento: {x.warmup_candles}\n"
+                f"Histórico UTC: {datetime.fromtimestamp(x.first_time/1000,timezone.utc):%Y-%m-%d %H:%M} → "
+                f"{datetime.fromtimestamp(x.last_time/1000,timezone.utc):%Y-%m-%d %H:%M}\n"
+                f"Operaciones antes del filtro: {x.signals_before_filter} · "
+                f"fuera del período: {x.signals_outside_period}\n"
+                f"Candidatos LONG/SHORT: {x.long_breakout_candidates}/{x.short_breakout_candidates}\n"
+                f"Diagnóstico: {x.diagnostic}")
         for e in report['errors']: await update.message.reply_text(f"⚠️ {e['symbol']}: {e['error']}")
         wb=build_multi_workbook(report)
         await update.message.reply_document(document=wb,filename=f"backtest_multi_{strategy}_{interval}_{datetime.now(timezone.utc):%Y%m%d_%H%M}.xlsx")

@@ -25,6 +25,6 @@ class MultiBacktestTests(unittest.TestCase):
         with patch('strategies.trend_impulse_channels.engine.run_backtest',return_value=([fake],{})):
             report=run_multi_backtest('tic',['BTCUSDT'],'1h',lambda s:(rows,None,None))
         wb=load_workbook(build_multi_workbook(report))
-        self.assertEqual(wb.sheetnames,['Resumen','Operaciones','Errores','Supuestos'])
+        self.assertEqual(wb.sheetnames,['Resumen','Operaciones','Errores','Diagnóstico','Supuestos'])
 
 if __name__=='__main__': unittest.main()

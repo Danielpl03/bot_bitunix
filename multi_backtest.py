@@ -12,6 +12,17 @@ class SymbolResult:
     total: int; closed: int; open: int; wins: int; losses: int
     win_rate_pct: float; net_pnl_usdt: float; profit_factor: float | None
     avg_pnl_usdt: float; max_drawdown_pct: float; trades: list
+    candles_in_period: int = 0
+    warmup_candles: int = 0
+    signals_before_filter: int = 0
+    signals_in_period: int = 0
+    signals_outside_period: int = 0
+    indicator_ready_candles: int = 0
+    long_breakout_candidates: int = 0
+    short_breakout_candidates: int = 0
+    diagnostic: str = ""
+    expected_period_candles: int = 0
+    period_coverage_pct: float = 0.0
 
 def _max_dd(values):
     peak=None; worst=0.0
@@ -20,9 +31,16 @@ def _max_dd(values):
         if peak and peak>0: worst=min(worst,(value/peak-1)*100)
     return abs(worst)
 
+def _to_ms(value):
+    value=int(value)
+    return value*1000 if 0 < abs(value) < 100_000_000_000 else value
+
 def _clean_klines(klines):
     if not klines: raise ValueError("No hay velas para procesar.")
-    rows=sorted(klines,key=lambda x:int(x['time'])); clean=[]; seen=set()
+    rows=[]
+    for original in klines:
+        row=dict(original); row['time']=_to_ms(row['time']); rows.append(row)
+    rows=sorted(rows,key=lambda x:int(x['time'])); clean=[]; seen=set()
     for row in rows:
         ts=int(row['time'])
         if ts in seen: continue
@@ -37,36 +55,72 @@ def run_symbol(strategy, symbol, interval, klines, *, signal_start=None, signal_
     rows=_clean_klines(klines)
     if len(rows)<10: raise ValueError(f"{symbol}: solo {len(rows)} velas; se requieren al menos 10.")
     o=[float(x['open']) for x in rows]; h=[float(x['high']) for x in rows]
-    l=[float(x['low']) for x in rows]; c=[float(x['close']) for x in rows]; ts=[int(x['time']) for x in rows]
-    strategy=strategy.lower()
+    l=[float(x['low']) for x in rows]; c=[float(x['close']) for x in rows]
+    ts=[int(x['time']) for x in rows]
+    if signal_start is not None: signal_start=_to_ms(signal_start)
+    if signal_end is not None: signal_end=_to_ms(signal_end)
+    indexes=[i for i,t in enumerate(ts) if signal_start is None or signal_start<=t<=signal_end]
+    candles_in_period=len(indexes); warmup=min(indexes) if indexes else 0
+    interval_ms={'1m':60000,'5m':300000,'15m':900000,'30m':1800000,'1h':3600000,'2h':7200000,'4h':14400000,'6h':21600000,'8h':28800000,'12h':43200000,'1d':86400000,'3d':259200000,'1w':604800000}.get(interval)
+    expected_period_candles=(max(0,(signal_end-signal_start)//interval_ms+1)
+        if signal_start is not None and signal_end is not None and interval_ms else candles_in_period)
+    coverage_pct=(candles_in_period/expected_period_candles*100 if expected_period_candles else 100.0)
+    strategy=strategy.lower(); long_candidates=short_candidates=ready=0
     if strategy=='tic':
         from strategies.trend_impulse_channels.engine import run_backtest
-        native,_=run_backtest(o,h,l,c,ts,**(tic_params or {}))
-        if signal_start is not None: native=[t for t in native if signal_start<=int(t.signal_time)<=int(signal_end)]
-        trades=[asdict(t) for t in native]; closed=[t for t in native if t.outcome!='OPEN']
-        pnls=[float(t.pnl_usdt) for t in closed]
-        net_all=sum(float(t.pnl_usdt) for t in native)  # incluye parciales ya realizados en posiciones aún abiertas
-        eq=100.0; curve=[]
+        params=dict(tic_params or {})
+        native,ind=run_backtest(o,h,l,c,ts,**params)
+        upper_series=ind.get('upper',[]); lower_series=ind.get('lower',[]); bars_series=ind.get('bars_in_trend',[])
+        ready=sum(v is not None for v in upper_series)
+        sl=int(params.get('sl_candles',2))
+        for i in range(1,len(rows)):
+            up=upper_series[i] if i<len(upper_series) else None; low=lower_series[i] if i<len(lower_series) else None
+            if up is None or low is None or (i<len(bars_series) and int(bars_series[i] or 0)==1) or i<sl-1: continue
+            if h[i]>float(up) and c[i]>o[i] and c[i]>min(l[i-sl+1:i+1]): long_candidates+=1
+            elif l[i]<float(low) and c[i]<o[i] and max(h[i-sl+1:i+1])>c[i]: short_candidates+=1
+        raw_count=len(native)
+        filtered=[t for t in native if signal_start is None or signal_start<=_to_ms(t.signal_time)<=signal_end]
+        outside=raw_count-len(filtered); trades=[asdict(t) for t in filtered]
+        closed=[t for t in filtered if t.outcome!='OPEN']; pnls=[float(t.pnl_usdt) for t in closed]
+        net=sum(float(t.pnl_usdt) for t in filtered); eq=100.0; curve=[]
         for t in sorted(closed,key=lambda x:int(x.exit_time or x.entry_time)):
             eq+=float(t.pnl_usdt); curve.append(eq)
-        total=len(native); opened=sum(t.outcome=='OPEN' for t in native)
+        total=len(filtered); opened=sum(t.outcome=='OPEN' for t in filtered)
     elif strategy=='ttr':
         from backtest_trend_trader_remastered import run_backtest
         if ttr_nominal_usdt<=0: raise ValueError('El nominal TTR debe ser mayor que cero.')
-        result=run_backtest(c,h,l,o,ts,**(ttr_params or {})); native=result['trades']
-        if signal_start is not None: native=[t for t in native if signal_start<=int(t.get('entry_time') or 0)<=int(signal_end)]
-        trades=native; closed=[t for t in native if t.get('pnl_pct') is not None]
+        native=run_backtest(c,h,l,o,ts,**(ttr_params or {}))['trades']; raw_count=len(native)
+        filtered=[t for t in native if signal_start is None or signal_start<=_to_ms(t.get('entry_time') or 0)<=signal_end]
+        outside=raw_count-len(filtered); trades=filtered
+        closed=[t for t in filtered if t.get('pnl_pct') is not None]
         pnls=[float(t.get('pnl_pct') or 0)*ttr_nominal_usdt/100 for t in closed]
         eq=100.0; curve=[]
-        for t in sorted(closed,key=lambda x:int(x.get('exit_time') or x.get('entry_time') or 0)):
+        for t in sorted(closed,key=lambda x:_to_ms(x.get('exit_time') or x.get('entry_time') or 0)):
             eq*=max(0.0,1+float(t.get('pnl_pct') or 0)/100); curve.append(eq)
-        total=len(native); opened=sum(t.get('pnl_pct') is None for t in native)
+        total=len(filtered); opened=sum(t.get('pnl_pct') is None for t in filtered); ready=len(rows)
+        long_candidates=sum(str(t.get('side','')).upper() in ('BUY','LONG') for t in native)
+        short_candidates=sum(str(t.get('side','')).upper() in ('SELL','SHORT') for t in native)
     else: raise ValueError('Estrategia no compatible. Usa tic o ttr.')
-    wins=sum(x>0 for x in pnls); losses=sum(x<0 for x in pnls)
-    gw=sum(x for x in pnls if x>0); gl=abs(sum(x for x in pnls if x<0)); net=net_all if strategy=='tic' else sum(pnls)
-    return SymbolResult(strategy,symbol,interval,len(rows),ts[0],ts[-1],total,len(closed),opened,wins,losses,
-        wins/len(closed)*100 if closed else 0.0,net,gw/gl if gl else (None if not gw else float('inf')),
-        net/len(closed) if closed else 0.0,_max_dd(curve),trades)
+    wins=sum(x>0 for x in pnls); gw=sum(x for x in pnls if x>0); gl=abs(sum(x for x in pnls if x<0))
+    diagnostic="OK"
+    if not candles_in_period:
+        diagnostic="El histórico no contiene velas dentro del período solicitado: revisar cobertura y timestamps."
+    elif expected_period_candles and coverage_pct < 90.0:
+        diagnostic=f'Cobertura incompleta: {candles_in_period}/{expected_period_candles} velas esperadas ({coverage_pct:.1f}%).'
+    elif strategy=='tic' and ready < int(params.get('indicator_params',{}).get('atr_period',200)):
+        diagnostic="Calentamiento insuficiente: no hay suficientes velas ATR válidas."
+    elif total==0 and outside:
+        diagnostic="El motor generó operaciones, pero todas quedaron fuera del período."
+    elif total==0 and strategy=='tic' and long_candidates+short_candidates==0:
+        diagnostic="No se detectaron rupturas que cumplan las condiciones OHLC de TIC."
+    elif total==0:
+        diagnostic="No se generaron operaciones; revisar señales y parámetros."
+    return SymbolResult(strategy,symbol,interval,len(rows),ts[0],ts[-1],total,len(closed),opened,
+        wins,sum(x<0 for x in pnls),wins/len(closed)*100 if closed else 0.0,net,
+        gw/gl if gl else (None if not gw else float('inf')),
+        net/len(closed) if closed else 0.0,_max_dd(curve),trades,
+        candles_in_period,warmup,raw_count,len(filtered),outside,ready,
+        long_candidates,short_candidates,diagnostic,expected_period_candles,coverage_pct)
 
 def run_multi_backtest(strategy: str, symbols: Iterable[str], interval: str,
                        candle_loader: Callable[[str], tuple[list[dict],int|None,int|None]], *,
@@ -134,6 +188,16 @@ def build_multi_workbook(report):
     for c in er[1]: c.fill=dark;c.font=white
     for e in report['errors']: er.append([e['symbol'],e['error']])
     er.column_dimensions['A'].width=20; er.column_dimensions['B'].width=100
+    dg=wb.create_sheet('Diagnóstico')
+    dh=['Símbolo','Primera vela UTC','Última vela UTC','Velas descargadas','Velas período','Velas warmup','Operaciones antes filtro','Dentro período','Fuera período','Velas indicador listo','Candidatos LONG','Candidatos SHORT','Cobertura %','Diagnóstico']
+    for j,hdr in enumerate(dh,1): dg.cell(1,j,hdr).fill=dark; dg.cell(1,j).font=white
+    for i,x in enumerate(report['results'],2):
+        vals=[x.symbol,datetime.fromtimestamp(x.first_time/1000,timezone.utc).replace(tzinfo=None),datetime.fromtimestamp(x.last_time/1000,timezone.utc).replace(tzinfo=None),x.candles,x.candles_in_period,x.warmup_candles,x.signals_before_filter,x.signals_in_period,x.signals_outside_period,x.indicator_ready_candles,x.long_breakout_candidates,x.short_breakout_candidates,x.period_coverage_pct,x.diagnostic]
+        for j,v in enumerate(vals,1): dg.cell(i,j,v)
+        dg.cell(i,2).number_format=dg.cell(i,3).number_format='yyyy-mm-dd hh:mm'
+    dg.freeze_panes='A2'; dg.auto_filter.ref=dg.dimensions
+    for j in range(1,len(dh)+1): dg.column_dimensions[get_column_letter(j)].width=24
+    dg.column_dimensions['N'].width=85
     ass=wb.create_sheet('Supuestos'); ass.append(['Parámetro','Valor'])
     for c in ass[1]: c.fill=dark;c.font=white
     for k,v in report['assumptions'].items(): ass.append([k,str(v)])
