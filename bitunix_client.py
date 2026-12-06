@@ -202,12 +202,12 @@ class BitunixClient:
         duplicados, recortadas a como mucho `total` y dentro de los límites
         temporales indicados.
         """
-        # Incremental consumers (Live) pass start_time. In that case paginate
-        # FORWARD from the checkpoint instead of paging backwards through the
-        # newest 10,000 candles and filtering them only after downloading them.
-        # A normal monitor tick therefore transfers at most one 200-candle page
-        # (usually a single new candle); longer outages are caught up in pages.
-        if start_time is not None:
+        # Live/incremental consumers pass ONLY start_time: paginate FORWARD
+        # from the checkpoint. Historical range requests pass BOTH start_time
+        # and end_time: they must paginate BACKWARD from end_time so that the
+        # requested old range (plus warmup) is not replaced by the newest page.
+        # This distinction is critical for date-range backtests.
+        if start_time is not None and end_time is None:
             all_candles: dict[int, dict] = {}
             cursor_start_time = int(start_time)
             while len(all_candles) < total:
@@ -256,14 +256,16 @@ class BitunixClient:
             new_candles = 0
             for candle in page:
                 t = candle.get("time")
-                if t is not None and t not in all_candles:
-                    all_candles[t] = candle
+                if t is not None and (start_time is None or int(t) >= int(start_time)) and t not in all_candles:
+                    all_candles[int(t)] = candle
                     new_candles += 1
 
             if new_candles == 0:
                 break  # ya no llegan velas nuevas: cortamos para no entrar en bucle
 
-            oldest_time = min(c["time"] for c in page if c.get("time") is not None)
+            oldest_time = min(int(c["time"]) for c in page if c.get("time") is not None)
+            if start_time is not None and oldest_time <= int(start_time):
+                break
             cursor_end_time = oldest_time - 1
 
             if len(page) < 200:

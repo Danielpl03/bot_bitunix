@@ -601,3 +601,12 @@ la lógica de generación de operaciones es la misma. La diferencia del multi-ba
 queda limitada a la carga de datos, el filtrado del período y la agregación por símbolo.
 Los resultados sin operaciones ya no deben interpretarse sin revisar primero la hoja
 `Diagnóstico`, especialmente la cobertura de velas y el conteo de señales previas al filtro.
+
+
+## Corrección de paginación del histórico Bitunix
+
+`get_kline_history()` distingue ahora explícitamente dos casos:
+- Solo `start_time`: paginación hacia delante para sincronización incremental/Live.
+- `start_time` y `end_time`: paginación hacia atrás desde `end_time`, para recuperar rangos históricos completos y sus velas de calentamiento.
+
+En rangos históricos se avanza con `endTime = oldest_time - 1`, se deduplican velas por timestamp y se detiene al alcanzar el límite inicial. Se añadieron pruebas que verifican la recuperación de más de 200 velas, la conservación del modo incremental Live y el corte en el límite del rango.
